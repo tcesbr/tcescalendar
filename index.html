@@ -335,6 +335,9 @@
                 <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
                     <div class="col-span-2"><label class="text-[10px] font-bold text-slate-500 block mb-1">اسم الجهة (سيظهر في التقرير)</label><input type="text" id="newRoleName" class="w-full border p-1.5 rounded-md text-sm font-sans dark:bg-darkCard dark:border-slate-600 outline-none focus:border-tvtcGreen"></div>
                     <div><label class="text-[10px] font-bold text-slate-500 block mb-1">اسم المستخدم</label><input type="text" id="newRoleUser" class="w-full border p-1.5 rounded-md text-sm font-sans dark:bg-darkCard dark:border-slate-600 outline-none focus:border-tvtcGreen"></div>
+                    <div class="sm:col-span-2"><label class="text-[10px] font-bold text-slate-500 block mb-1" for="newAccountType">نوع الحساب</label><select id="newAccountType" onchange="refreshSupervisorOptions()" class="w-full border p-1.5 rounded-md text-sm font-sans dark:bg-darkCard dark:border-slate-600 outline-none focus:border-tvtcGreen"><option value="dean">عميد</option><option value="deputy">وكيل</option><option value="head">رئيس قسم</option><option value="unit" selected>أقسام العمادة</option></select></div>
+                    <div class="sm:col-span-2"><label class="text-[10px] font-bold text-slate-500 block mb-1" for="newSupervisorRole">المسؤول المباشر</label><select id="newSupervisorRole" class="w-full border p-1.5 rounded-md text-sm font-sans dark:bg-darkCard dark:border-slate-600 outline-none focus:border-tvtcGreen"></select></div>
+                    <p class="sm:col-span-4 text-[10px] text-slate-500">اختر المسؤول المباشر لتحديد الجهات التابعة له. العميد والوكيل يشاهدان شواهد جميع الجهات، ورئيس القسم يشاهد شواهد الجهات التابعة له.</p>
                     <div><button type="button" onclick="addNewAccount()" class="w-full py-1.5 bg-tvtcGreen hover:bg-green-800 text-white rounded-md text-sm font-bold transition-colors">إضافة</button></div>
                 </div>
             </div>
@@ -379,6 +382,30 @@
             "قسم تقنية البيئة": { username: "environment", pass: "123", isAdmin: false },
             "قسم تقنية الغذاء": { username: "food", pass: "123", isAdmin: false }
         };
+
+        // أنواع الحسابات مستقلة عن صلاحيات الإدارة وعن اسم الروزنامة.
+        const ACCOUNT_TYPES = { dean: 'عميد', deputy: 'وكيل', head: 'رئيس قسم', unit: 'أقسام العمادة' };
+        const DEFAULT_ACCOUNT_TYPES = {
+            'عميد الكلية': 'dean', 'وكيل ضبط الجودة': 'deputy',
+            'وكيل التدريب': 'deputy', 'وكيل شؤون المتدربين': 'deputy',
+            'قسم الدراسات العامة': 'head', 'قسم تقنية الأعمال': 'head',
+            'قسم تقنية البيئة': 'head', 'قسم تقنية الغذاء': 'head',
+            'إدارة الخدمات المساندة': 'unit', 'قسم التنسيق الوظيفي': 'unit'
+        };
+        const ACCOUNT_LEVEL = { dean: 4, deputy: 3, head: 2, unit: 1 };
+        function accountType(role, data = usersDB[role]) {
+            return Object.prototype.hasOwnProperty.call(ACCOUNT_TYPES, data?.accountType)
+                ? data.accountType : (DEFAULT_ACCOUNT_TYPES[role] || 'unit');
+        }
+        function normalizeAccountMetadata() {
+            for (const [role, data] of Object.entries(usersDB)) {
+                data.accountType = accountType(role, data);
+                if (typeof data.supervisorRole !== 'string') data.supervisorRole = '';
+            }
+        }
+        function escapeAccountHTML(value) {
+            return String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[ch]));
+        }
 
         const WEEK_NAME_OPTIONS = [
             "الأسبوع 1", "الأسبوع 2", "الأسبوع 3", "الأسبوع 4", "الأسبوع 5", "الأسبوع 6", "الأسبوع 7", "الأسبوع 8", "الأسبوع 9", "الأسبوع 10",
@@ -544,6 +571,7 @@ const DEPARTMENTS_TASKS = {
                 console.warn("استخدام الحسابات الافتراضية للخطأ في الشبكة.", e);
                 usersDB = JSON.parse(JSON.stringify(DEFAULT_USERS_BY_ROLE));
             }
+            normalizeAccountMetadata();
             ROLES = Object.keys(usersDB);
         }
 
@@ -668,7 +696,14 @@ const DEPARTMENTS_TASKS = {
         function checkAuth() {
             const stored = localStorage.getItem('tvtcUser');
             if(stored) {
-                loggedInUser = JSON.parse(stored);
+                let session;
+                try { session = JSON.parse(stored); } catch (_) { doLogout(); return; }
+                const account = usersDB[session?.role];
+                if (!account || typeof account.username !== 'string' || account.username.toLowerCase() !== String(session.username || '').toLowerCase()) {
+                    doLogout(); return;
+                }
+                loggedInUser = { role: session.role, username: account.username.toLowerCase(), isAdmin: account.isAdmin === true };
+                localStorage.setItem('tvtcUser', JSON.stringify(loggedInUser));
                 document.getElementById('loginOverlay').classList.add('hidden');
                 document.getElementById('mainApp').classList.remove('hidden');
                 document.getElementById('currentUserDisplay').innerHTML = `مرحباً، <span class="font-bold">${loggedInUser.role}</span>`;
@@ -694,7 +729,16 @@ const DEPARTMENTS_TASKS = {
         function initDropdowns() {
             const r = document.getElementById('roleSelector'), y = document.getElementById('yearSelector'), s = document.getElementById('semesterSelector');
             r.innerHTML = ''; y.innerHTML = ''; s.innerHTML = '';
-            ROLES.forEach(role => r.add(new Option(role, role)));
+            // ترتيب ثابت لقائمة الروزنامات، مستقل عن ترتيب الحقول في قاعدة البيانات.
+            const fixedRoleOrder = [
+                "عميد الكلية", "وكيل التدريب", "وكيل شؤون المتدربين", "وكيل ضبط الجودة",
+                "إدارة الخدمات المساندة", "قسم التنسيق الوظيفي", "قسم تقنية البيئة",
+                "قسم تقنية الغذاء", "قسم تقنية الأعمال", "قسم الدراسات العامة"
+            ];
+            const extraRoles = ROLES.filter(role => !fixedRoleOrder.includes(role))
+                .sort((a, b) => a.localeCompare(b, 'ar') || (a < b ? -1 : a > b ? 1 : 0));
+            const orderedRoles = [...fixedRoleOrder.filter(role => ROLES.includes(role)), ...extraRoles];
+            orderedRoles.forEach(role => r.add(new Option(role === "عميد الكلية" ? "عميد" : role, role)));
             YEARS.forEach(year => y.add(new Option(`عام ${year} هـ`, year)));
             SEMESTERS.forEach(sem => s.add(new Option(sem, sem)));
             
@@ -713,7 +757,7 @@ const DEPARTMENTS_TASKS = {
             }
 
             r.value = loggedInUser.role; y.value = autoYear; s.value = autoSem;
-            [r, y, s].forEach(el => el.addEventListener('change', changeContext));
+            [r, y, s].forEach(el => el.onchange = changeContext);
             
             changeContext(); 
         }
@@ -752,6 +796,7 @@ const DEPARTMENTS_TASKS = {
             document.getElementById('docYearTitle').innerText = `للعام التدريبي ${year} هـ`;
 
             if (planUnsubscribe) { planUnsubscribe(); planUnsubscribe = null; }
+            currentState = null; // لا تعرض مرفقات الروزنامة السابقة أثناء التحميل.
 
             document.getElementById('tableBody').innerHTML = '<tr><td colspan="6" class="text-center py-10 font-bold text-slate-500">جاري تحميل الروزنامة من السحابة... ⏳</td></tr>';
 
@@ -865,6 +910,27 @@ const DEPARTMENTS_TASKS = {
         function canEditTaskDetails(taskIndex) { if (loggedInUser.isAdmin) return true; if (canEditCurrentPlan && taskIndex >= 4) return true; return false; }
         function canUploadAttachment(taskIndex) { if (loggedInUser.isAdmin) return true; if (canEditCurrentPlan) return true; return false; }
 
+        // المشاهدة لا تمنح صلاحيات رفع أو حذف أو تقييم شواهد الآخرين.
+        function canViewAttachments(role = document.getElementById('roleSelector').value) {
+            if (!loggedInUser || !Object.prototype.hasOwnProperty.call(usersDB, role)) return false;
+            if (loggedInUser.isAdmin || loggedInUser.role === role) return true;
+            const type = accountType(loggedInUser.role);
+            if (type === 'dean' || type === 'deputy') return true;
+            if (type !== 'head') return false;
+            // تتبع التسلسل الإداري الصريح فقط، مع الحماية من الحلقات.
+            const seen = new Set([role]);
+            let parent = usersDB[role]?.supervisorRole;
+            while (parent && !seen.has(parent) && Object.prototype.hasOwnProperty.call(usersDB, parent)) {
+                if (parent === loggedInUser.role) return true;
+                seen.add(parent);
+                parent = usersDB[parent].supervisorRole;
+            }
+            return false;
+        }
+        function canDownloadAttachments() {
+            return !!loggedInUser && (loggedInUser.isAdmin || canEditCurrentPlan);
+        }
+
         async function handleFileUpload(weekIndex, taskIndex, inputElement) {
             if(!canUploadAttachment(taskIndex) || !inputElement.files || inputElement.files.length === 0) return;
             const file = inputElement.files[0];
@@ -899,13 +965,13 @@ const DEPARTMENTS_TASKS = {
         function removeFile(weekIndex, taskIndex) { if(!canUploadAttachment(taskIndex)) return; updateTaskFields(weekIndex, taskIndex, { fileName: '', fileData: '' }); }
         
         function viewFile(weekIndex, taskIndex) {
-            if(!canEditCurrentPlan && !loggedInUser.isAdmin) { alert("لا تملك الصلاحية."); return; }
-            const task = currentState.weeks[weekIndex].tasks[taskIndex];
-            if(task.fileData) { window.open(task.fileData, '_blank'); }
+            if(!canViewAttachments() || !currentState) { alert("لا تملك الصلاحية."); return; }
+            const task = currentState.weeks[weekIndex]?.tasks[taskIndex];
+            if(task?.fileData) { window.open(task.fileData, '_blank', 'noopener,noreferrer'); }
         }
 
         async function downloadWeekAttachments(wIdx) {
-            if(!canEditCurrentPlan && !loggedInUser.isAdmin) { alert("لا تملك الصلاحية."); return; }
+            if(!canDownloadAttachments() || !currentState) { alert("لا تملك الصلاحية."); return; }
             const week = currentState.weeks[wIdx];
             const zip = new JSZip();
             let hasFiles = false;
@@ -979,7 +1045,7 @@ const DEPARTMENTS_TASKS = {
                     
                     if (t === 0) {
                         let dlBtn = '';
-                        if (week.tasks.some(tsk => tsk.fileName)) {
+                        if (canDownloadAttachments() && week.tasks.some(tsk => tsk.fileName)) {
                             dlBtn = `<button onclick="downloadWeekAttachments(${w})" class="no-print mt-2 mx-auto text-[10px] bg-indigo-100 hover:bg-indigo-200 text-indigo-700 px-2 py-1 rounded flex items-center justify-center gap-1 transition-colors border border-indigo-200" title="تحميل كل شواهد الأسبوع بملف ZIP"><i class="ph ph-download-simple"></i> مرفقات</button>`;
                         }
                         
@@ -1004,11 +1070,12 @@ const DEPARTMENTS_TASKS = {
                                 <input type="text" class="tbl-input task-input-print text-right dark:text-slate-200 font-bold placeholder:font-normal" placeholder="وصف المهمة..." value="${task.text}" onchange="updateTaskFields(${w}, ${t}, {text: this.value})" ${detailsDis}>
                                 <div class="upload-btn-container flex-shrink-0 flex items-center no-print">
                                     <input type="file" id="file-${w}-${t}" class="hidden" onchange="handleFileUpload(${w}, ${t}, this)" ${uploadDis}>
-                                    ${task.fileName ? `
-                                    <div class="flex items-center gap-1 bg-green-100 dark:bg-green-900/40 text-tvtcGreen dark:text-emerald-400 px-2 py-1 rounded text-[10px] font-bold border border-green-200 dark:border-green-800" title="${task.fileName}">
-                                        <button type="button" onclick="viewFile(${w}, ${t})" class="hover:underline truncate max-w-[80px]">${task.fileName}</button>
+                                    ${task.fileName && canViewAttachments() ? `
+                                    <div class="flex items-center gap-1 bg-green-100 dark:bg-green-900/40 text-tvtcGreen dark:text-emerald-400 px-2 py-1 rounded text-[10px] font-bold border border-green-200 dark:border-green-800" title="${escapeAccountHTML(task.fileName)}">
+                                        <button type="button" onclick="viewFile(${w}, ${t})" class="hover:underline truncate max-w-[80px]">${escapeAccountHTML(task.fileName)}</button>
                                         ${isUploadable ? `<button type="button" onclick="removeFile(${w}, ${t})" class="mr-1 text-red-500 hover:text-red-700"><i class="ph ph-x"></i></button>` : ''}
-                                    </div>` : `
+                                    </div>` : task.fileName ? `
+                                    <span class="text-slate-400 text-xs px-2 py-1" title="شاهد مرفق - لا تملك صلاحية المشاهدة"><i class="ph ph-lock-simple"></i></span>` : `
                                     <label for="file-${w}-${t}" class="cursor-pointer bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 p-1.5 rounded transition-colors ${isUploadable ? '' : 'opacity-50 pointer-events-none'}" title="إرفاق شاهد">
                                         <i class="ph ph-paperclip"></i>
                                     </label>`}
@@ -1165,28 +1232,61 @@ const DEPARTMENTS_TASKS = {
         }
 
         // --- إدارة الحسابات والروزنامات الجديدة ---
+        function typeOptions(selected) {
+            return Object.entries(ACCOUNT_TYPES).map(([key, label]) => `<option value="${key}" ${key === selected ? 'selected' : ''}>${label}</option>`).join('');
+        }
+        function supervisorOptions(role, type, selected, types) {
+            return '<option value="">بدون مسؤول مباشر</option>' + Object.entries(types)
+                .filter(([candidate, candidateType]) => candidate !== role && ACCOUNT_LEVEL[candidateType] > ACCOUNT_LEVEL[type])
+                .map(([candidate]) => `<option value="${escapeAccountHTML(candidate)}" ${candidate === selected ? 'selected' : ''}>${escapeAccountHTML(candidate)}</option>`).join('');
+        }
+        function refreshSupervisorOptions() {
+            const types = Object.fromEntries(Object.keys(usersDB).map(role => [role, accountType(role)]));
+            for (const role of Object.keys(usersDB)) {
+                const input = document.getElementById(`type_${role}`);
+                if (input) types[role] = input.value;
+            }
+            const refresh = (select, role, type) => {
+                if (!select) return;
+                const old = select.value;
+                select.innerHTML = supervisorOptions(role, type, old, types);
+                select.disabled = type === 'dean';
+            };
+            for (const role of Object.keys(usersDB)) refresh(document.getElementById(`sup_${role}`), role, types[role]);
+            refresh(document.getElementById('newSupervisorRole'), '', document.getElementById('newAccountType').value);
+        }
         function openManageUsersModal() {
             if(!loggedInUser.isAdmin) return;
             const container = document.getElementById('usersListContainer');
             let html = '';
+            const types = Object.fromEntries(Object.keys(usersDB).map(role => [role, accountType(role)]));
             for(const [role, data] of Object.entries(usersDB)) {
                 html += `
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center p-3 border border-slate-200 dark:border-slate-700 rounded-lg bg-slate-50 dark:bg-slate-800/50">
                     <div class="font-extrabold text-sm text-tvtcGreen dark:text-emerald-400 flex items-center justify-between sm:col-span-1">
-                        <span>${role === 'وكيل ضبط الجودة' ? '<i class="ph ph-shield-star text-amber-500"></i>' : ''} ${role}</span>
-                        ${(role !== 'وكيل ضبط الجودة' && role !== 'عميد الكلية') ? `<button type="button" onclick="deleteAccount('${role}')" class="text-red-500 hover:text-red-700 transition-colors" title="حذف الحساب"><i class="ph ph-trash text-lg"></i></button>` : ''}
+                        <span>${role === 'وكيل ضبط الجودة' ? '<i class="ph ph-shield-star text-amber-500"></i>' : ''} ${escapeAccountHTML(role)}</span>
+                        ${(role !== 'وكيل ضبط الجودة' && role !== 'عميد الكلية') ? `<button type="button" data-role="${escapeAccountHTML(role)}" onclick="deleteAccount(this.dataset.role)" class="text-red-500 hover:text-red-700 transition-colors" title="حذف الحساب"><i class="ph ph-trash text-lg"></i></button>` : ''}
                     </div>
                     <div>
                         <label class="text-[10px] font-bold text-slate-500 block mb-1">اسم المستخدم</label>
-                        <input type="text" id="usr_${role}" value="${data.username}" class="w-full border p-1.5 rounded-md text-sm font-sans dark:bg-darkCard dark:border-slate-600 outline-none focus:border-tvtcGreen">
+                        <input type="text" id="usr_${escapeAccountHTML(role)}" value="${escapeAccountHTML(data.username)}" class="w-full border p-1.5 rounded-md text-sm font-sans dark:bg-darkCard dark:border-slate-600 outline-none focus:border-tvtcGreen">
                     </div>
                     <div>
                         <label class="text-[10px] font-bold text-slate-500 block mb-1">كلمة المرور</label>
-                        <input type="text" id="pwd_${role}" value="${data.pass}" class="w-full border p-1.5 rounded-md text-sm font-sans dark:bg-darkCard dark:border-slate-600 outline-none focus:border-tvtcGreen">
+                        <input type="text" id="pwd_${escapeAccountHTML(role)}" value="${escapeAccountHTML(data.pass)}" class="w-full border p-1.5 rounded-md text-sm font-sans dark:bg-darkCard dark:border-slate-600 outline-none focus:border-tvtcGreen">
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-bold text-slate-500 block mb-1">نوع الحساب</label>
+                        <select id="type_${escapeAccountHTML(role)}" onchange="refreshSupervisorOptions()" class="w-full border p-1.5 rounded-md text-sm font-sans dark:bg-darkCard dark:border-slate-600 outline-none focus:border-tvtcGreen" ${role === 'عميد الكلية' || data.isAdmin ? 'disabled' : ''}>${typeOptions(types[role])}</select>
+                    </div>
+                    <div class="sm:col-span-2">
+                        <label class="text-[10px] font-bold text-slate-500 block mb-1">المسؤول المباشر</label>
+                        <select id="sup_${escapeAccountHTML(role)}" class="w-full border p-1.5 rounded-md text-sm font-sans dark:bg-darkCard dark:border-slate-600 outline-none focus:border-tvtcGreen" ${types[role] === 'dean' ? 'disabled' : ''}>${supervisorOptions(role, types[role], data.supervisorRole, types)}</select>
                     </div>
                 </div>`;
             }
             container.innerHTML = html;
+            refreshSupervisorOptions();
             document.getElementById('manageUsersModal').classList.remove('hidden');
         }
 
@@ -1198,15 +1298,20 @@ const DEPARTMENTS_TASKS = {
             const rUser = document.getElementById('newRoleUser').value.trim();
             
             if(!rName || !rUser) { alert('الرجاء إدخال اسم الجهة واسم المستخدم.'); return; }
-            if(usersDB[rName]) { alert('اسم الجهة موجود مسبقاً!'); return; }
-            
-            usersDB[rName] = { username: rUser, pass: "123", isAdmin: false };
-            ROLES = Object.keys(usersDB);
-            
+            if(Object.prototype.hasOwnProperty.call(usersDB, rName) || ['__proto__', 'constructor', 'prototype'].includes(rName)) { alert('اسم الجهة موجود مسبقاً أو غير صالح!'); return; }
+            if(Object.values(usersDB).some(data => data.username.toLowerCase() === rUser.toLowerCase())) { alert('اسم المستخدم موجود مسبقاً!'); return; }
+            const type = document.getElementById('newAccountType').value;
+            const supervisorRole = document.getElementById('newSupervisorRole').value;
+            if (!ACCOUNT_LEVEL[type] || (supervisorRole && (!usersDB[supervisorRole] || ACCOUNT_LEVEL[accountType(supervisorRole)] <= ACCOUNT_LEVEL[type]))) { alert('الرجاء اختيار نوع الحساب والمسؤول المباشر المناسب.'); return; }
+            const nextUsers = { ...usersDB, [rName]: { username: rUser, pass: "123", isAdmin: false, accountType: type, supervisorRole } };
             try {
-                await db.collection("system").doc("usersDB").set(usersDB);
+                await db.collection("system").doc("usersDB").set(nextUsers);
+                usersDB = nextUsers;
+                ROLES = Object.keys(usersDB);
                 document.getElementById('newRoleName').value = '';
                 document.getElementById('newRoleUser').value = '';
+                document.getElementById('newAccountType').value = 'unit';
+                document.getElementById('newSupervisorRole').value = '';
                 openManageUsersModal(); initDropdowns();
             } catch(e) { alert("فشل الإضافة السحابية."); }
         }
@@ -1216,10 +1321,13 @@ const DEPARTMENTS_TASKS = {
             if(roleName === 'وكيل ضبط الجودة' || roleName === 'عميد الكلية') { alert('لا يمكن حذف الحسابات الأساسية!'); return; }
             
             if(confirm(`هل أنت متأكد من حذف حساب (${roleName})؟ لا يمكن التراجع عن هذا.`)) {
-                delete usersDB[roleName];
-                ROLES = Object.keys(usersDB);
+                const nextUsers = JSON.parse(JSON.stringify(usersDB));
+                delete nextUsers[roleName];
+                for (const data of Object.values(nextUsers)) if (data.supervisorRole === roleName) data.supervisorRole = '';
                 try {
-                    await db.collection("system").doc("usersDB").set(usersDB);
+                    await db.collection("system").doc("usersDB").set(nextUsers);
+                    usersDB = nextUsers;
+                    ROLES = Object.keys(usersDB);
                     openManageUsersModal(); initDropdowns();
                 } catch(e) { alert("فشل الحذف في قاعدة البيانات السحابية."); }
             }
@@ -1227,16 +1335,33 @@ const DEPARTMENTS_TASKS = {
 
         async function saveUsersDB() {
             if(!loggedInUser.isAdmin) return;
-            for(const role in usersDB) {
+            const nextUsers = JSON.parse(JSON.stringify(usersDB));
+            const usernames = new Set();
+            for(const role in nextUsers) {
                 const uInput = document.getElementById(`usr_${role}`);
                 const pInput = document.getElementById(`pwd_${role}`);
                 if(uInput && pInput) {
-                    usersDB[role].username = uInput.value.trim();
-                    usersDB[role].pass = pInput.value.trim();
+                    nextUsers[role].username = uInput.value.trim();
+                    nextUsers[role].pass = pInput.value.trim();
+                }
+                const type = document.getElementById(`type_${role}`)?.value;
+                if (ACCOUNT_LEVEL[type] && role !== 'عميد الكلية' && !nextUsers[role].isAdmin) nextUsers[role].accountType = type;
+                nextUsers[role].supervisorRole = document.getElementById(`sup_${role}`)?.value || '';
+                const username = nextUsers[role].username.toLowerCase();
+                if (!username || !nextUsers[role].pass || usernames.has(username)) { alert('الرجاء إدخال اسم مستخدم فريد وكلمة مرور لكل حساب.'); return; }
+                usernames.add(username);
+            }
+            for (const [role, data] of Object.entries(nextUsers)) {
+                const parent = data.supervisorRole;
+                if (parent && (!nextUsers[parent] || ACCOUNT_LEVEL[accountType(parent, nextUsers[parent])] <= ACCOUNT_LEVEL[accountType(role, data)])) {
+                    alert('المسؤول المباشر يجب أن يكون من نوع حساب أعلى من الجهة التابعة له.'); return;
                 }
             }
             try {
-                await db.collection("system").doc("usersDB").set(usersDB);
+                await db.collection("system").doc("usersDB").set(nextUsers);
+                usersDB = nextUsers;
+                loggedInUser.username = usersDB[loggedInUser.role].username.toLowerCase();
+                localStorage.setItem('tvtcUser', JSON.stringify(loggedInUser));
                 closeManageUsersModal();
                 alert('تم حفظ وتحديث بيانات المستخدمين بنجاح في السحابة.');
             } catch (e) {
