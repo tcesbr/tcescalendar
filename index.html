@@ -833,7 +833,7 @@ const DEPARTMENTS_TASKS = {
 
         // التعديل ورفع الملفات بأمان للقسم المحدد فقط
 function updateTaskFields(weekIndex, taskIndex, updates) {
-    const isFileUpdate = 'fileName' in updates;
+    const isFileUpdate = 'fileName' in updates || 'fileData' in updates;
     const isDetailsUpdate = 'text' in updates || 'status' in updates;
     const isQualityNoteUpdate = 'qualityNote' in updates;
 
@@ -851,22 +851,30 @@ function updateTaskFields(weekIndex, taskIndex, updates) {
 
     const docRef = db.collection("plans").doc(currentKey);
     docRef.get().then((snap) => {
-        if (!snap.exists) {
+        const baseData = snap.exists ? snap.data() : currentState;
+        const weeks = Array.isArray(baseData.weeks) ? baseData.weeks : currentState.weeks;
+        const week = weeks[weekIndex];
+        if (!week || !Array.isArray(week.tasks) || !week.tasks[taskIndex]) {
             return docRef.set(currentState);
         }
-        const remote = snap.data();
-        const remoteTask = remote.weeks?.[weekIndex]?.tasks?.[taskIndex];
-        if (!remoteTask) {
-            return docRef.set(currentState);
+
+        const existingTask = week.tasks[taskIndex];
+        const mergedTask = { ...existingTask, ...updates };
+
+        if (!isFileUpdate && existingTask.fileData && !mergedTask.fileData) {
+            mergedTask.fileName = existingTask.fileName;
+            mergedTask.fileData = existingTask.fileData;
         }
-        const mergedTask = { ...remoteTask, ...updates };
-        if (!isFileUpdate && remoteTask.fileData && !mergedTask.fileData) {
-            mergedTask.fileName = remoteTask.fileName;
-            mergedTask.fileData = remoteTask.fileData;
+
+        weeks[weekIndex].tasks[taskIndex] = mergedTask;
+        baseData.weeks = weeks;
+        return docRef.set(baseData, { merge: true });
+    }).catch((e) => {
+        console.error("Firestore save failed:", e);
+        if (isFileUpdate) {
+            alert("تم رفع الملف إلى Cloudinary لكن تعذر حفظ رابطه في قاعدة البيانات. أعد المحاولة.");
         }
-        remote.weeks[weekIndex].tasks[taskIndex] = mergedTask;
-        return docRef.set(remote);
-    }).catch((e) => console.error("Error saving task:", e));
+    });
 }
             
             // سيتم تحديث الواجهة تلقائياً بواسطة onSnapshot بعد الحفظ
