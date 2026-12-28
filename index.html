@@ -962,7 +962,18 @@ const DEPARTMENTS_TASKS = {
             }
         }
 
-        function removeFile(weekIndex, taskIndex) { if(!canUploadAttachment(taskIndex)) return; updateTaskFields(weekIndex, taskIndex, { fileName: '', fileData: '' }); }
+        function removeFile(weekIndex, taskIndex) {
+            if(!canUploadAttachment(taskIndex) || !currentState) return;
+            const task = currentState.weeks[weekIndex]?.tasks[taskIndex];
+            if(!task) return;
+
+            task.fileName = '';
+            task.fileData = '';
+            if (task.status && task.status !== 'none') task.status = 'none';
+            if (task.qualityNote) task.qualityNote = '';
+
+            db.collection("plans").doc(currentKey).set(currentState).catch(e => console.error("Error resetting task after removing file:", e));
+        }
         
         function viewFile(weekIndex, taskIndex) {
             if(!canViewAttachments() || !currentState) { alert("لا تملك الصلاحية."); return; }
