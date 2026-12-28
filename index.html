@@ -832,18 +832,42 @@ const DEPARTMENTS_TASKS = {
         }
 
         // التعديل ورفع الملفات بأمان للقسم المحدد فقط
-        function updateTaskFields(weekIndex, taskIndex, updates) {
-            const isFileUpdate = 'fileName' in updates;
-            const isDetailsUpdate = 'text' in updates || 'status' in updates;
-            const isQualityNoteUpdate = 'qualityNote' in updates;
-            
-            if (isFileUpdate && !canUploadAttachment(taskIndex)) return;
-            if (isDetailsUpdate && !canEditTaskDetails(taskIndex)) return;
-            if (isQualityNoteUpdate && !loggedInUser.isAdmin) return;
-            
-            for (const [field, value] of Object.entries(updates)) {
-                currentState.weeks[weekIndex].tasks[taskIndex][field] = value;
-            }
+function updateTaskFields(weekIndex, taskIndex, updates) {
+    const isFileUpdate = 'fileName' in updates;
+    const isDetailsUpdate = 'text' in updates || 'status' in updates;
+    const isQualityNoteUpdate = 'qualityNote' in updates;
+
+    if (!currentState || !currentKey) return;
+    if (isFileUpdate && !canUploadAttachment(taskIndex)) return;
+    if (isDetailsUpdate && !canEditTaskDetails(taskIndex)) return;
+    if (isQualityNoteUpdate && !loggedInUser.isAdmin) return;
+
+    const targetTask = currentState.weeks?.[weekIndex]?.tasks?.[taskIndex];
+    if (!targetTask) return;
+
+    for (const [field, value] of Object.entries(updates)) {
+        targetTask[field] = value;
+    }
+
+    const docRef = db.collection("plans").doc(currentKey);
+    docRef.get().then((snap) => {
+        if (!snap.exists) {
+            return docRef.set(currentState);
+        }
+        const remote = snap.data();
+        const remoteTask = remote.weeks?.[weekIndex]?.tasks?.[taskIndex];
+        if (!remoteTask) {
+            return docRef.set(currentState);
+        }
+        const mergedTask = { ...remoteTask, ...updates };
+        if (!isFileUpdate && remoteTask.fileData && !mergedTask.fileData) {
+            mergedTask.fileName = remoteTask.fileName;
+            mergedTask.fileData = remoteTask.fileData;
+        }
+        remote.weeks[weekIndex].tasks[taskIndex] = mergedTask;
+        return docRef.set(remote);
+    }).catch((e) => console.error("Error saving task:", e));
+}
             
             // سيتم تحديث الواجهة تلقائياً بواسطة onSnapshot بعد الحفظ
             db.collection("plans").doc(currentKey).set(currentState).catch(e => console.error("Error saving task:", e));
